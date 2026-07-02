@@ -1,0 +1,304 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>LS-DYNA 自动建模智能体</title>
+    <script src="https://unpkg.com/vue@3/dist/vue.global.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body { font-family: 'Inter', system-ui, sans-serif; }
+        .keyword-code { font-family: 'Courier New', monospace; font-size: 12px; line-height: 1.2; }
+        /* 自定义滚动条 */
+        ::-webkit-scrollbar { width: 6px; height: 6px; }
+        ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 3px; }
+        ::-webkit-scrollbar-track { background: #f1f5f9; }
+    </style>
+</head>
+<body class="bg-gray-100 text-gray-800 h-screen overflow-hidden">
+
+<div id="app" class="flex flex-col h-full">
+    <!-- Header -->
+    <header class="bg-slate-800 text-white p-4 flex items-center justify-between shadow-lg">
+        <div class="flex items-center space-x-3">
+            <svg class="w-8 h-8 text-blue-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9.75 17L9 20l-1 1h8l-1-1-.75-3M3 13h18M5 17h14a2 2 0 002-2V5a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z"></path></svg>
+            <h1 class="text-xl font-bold tracking-wide">LS-DYNA 自动建模智能体</h1>
+        </div>
+        <span class="text-xs bg-blue-600 px-2 py-1 rounded-full">v1.0 | 单位制: mm-ton-s (MPa)</span>
+    </header>
+
+    <!-- Main Content -->
+    <div class="flex flex-1 overflow-hidden">
+        
+        <!-- Left Panel: Agent Chat & Controls -->
+        <div class="w-80 bg-white border-r border-gray-200 flex flex-col shadow-sm">
+            <div class="p-4 border-b border-gray-200 bg-gray-50">
+                <h2 class="font-semibold text-gray-700 mb-2">🤖 智能体对话指令</h2>
+                <p class="text-xs text-gray-500">输入自然语言指令，如：“设置网格为5”、“厚度2”、“长100宽50”、“生成文件”。</p>
+            </div>
+            
+            <!-- Chat History -->
+            <div class="flex-1 overflow-y-auto p-4 space-y-3" ref="chatContainer">
+                <div v-for="(msg, idx) in chatHistory" :key="idx" 
+                     :class="{'bg-blue-50 text-blue-800 ml-8': msg.role === 'user', 'bg-gray-100 text-gray-700 mr-8': msg.role === 'agent'}" 
+                     class="p-2 rounded-lg text-sm shadow-sm">
+                    <span class="font-bold text-xs block mb-1">{{ msg.role === 'user' ? '您' : '智能体' }}</span>
+                    {{ msg.text }}
+                </div>
+            </div>
+
+            <!-- Input -->
+            <div class="p-3 border-t border-gray-200 bg-gray-50">
+                <div class="flex space-x-2">
+                    <input v-model="userInput" @keyup.enter="sendCommand" 
+                           class="flex-1 border border-gray-300 rounded px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" 
+                           placeholder="输入建模指令...">
+                    <button @click="sendCommand" class="bg-blue-600 text-white px-4 py-2 rounded hover:bg-blue-700 text-sm font-medium">发送</button>
+                </div>
+            </div>
+
+            <!-- Quick Parameters -->
+            <div class="p-4 border-t border-gray-200 bg-white overflow-y-auto max-h-64">
+                <h3 class="font-semibold text-sm text-gray-600 mb-3">⚙️ 当前参数微调</h3>
+                <div class="grid grid-cols-2 gap-3 text-xs">
+                    <div>
+                        <label class="block text-gray-500 mb-1">长度 (mm)</label>
+                        <input type="number" v-model.number="params.length" class="w-full border rounded p-1.5">
+                    </div>
+                    <div>
+                        <label class="block text-gray-500 mb-1">宽度 (mm)</label>
+                        <input type="number" v-model.number="params.width" class="w-full border rounded p-1.5">
+                    </div>
+                    <div>
+                        <label class="block text-gray-500 mb-1">网格尺寸 (mm)</label>
+                        <input type="number" v-model.number="params.meshSize" class="w-full border rounded p-1.5">
+                    </div>
+                    <div>
+                        <label class="block text-gray-500 mb-1">厚度 (mm)</label>
+                        <input type="number" v-model.number="params.thickness" step="0.1" class="w-full border rounded p-1.5">
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Right Panel: Preview & Code -->
+        <div class="flex-1 flex flex-col overflow-hidden">
+            <!-- Top: 2D Mesh Preview -->
+            <div class="h-1/2 border-b border-gray-300 bg-slate-900 relative flex items-center justify-center">
+                <canvas id="meshCanvas" class="max-w-full max-h-full"></canvas>
+                <div class="absolute top-4 left-4 bg-black/50 text-white text-xs px-2 py-1 rounded">
+                    节点数: {{ nodeCount }} | 单元数: {{ elementCount }}
+                </div>
+            </div>
+
+            <!-- Bottom: Keyword Code -->
+            <div class="h-1/2 flex flex-col bg-gray-50">
+                <div class="flex items-center justify-between p-3 bg-white border-b border-gray-200">
+                    <h2 class="font-semibold text-gray-700 text-sm">📄 LS-DYNA Keyword (.k) 预览</h2>
+                    <button @click="downloadKFile" class="bg-green-600 text-white px-4 py-1.5 rounded hover:bg-green-700 text-sm font-medium flex items-center space-x-1">
+                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"></path></svg>
+                        <span>下载 .k 文件</span>
+                    </button>
+                </div>
+                <div class="flex-1 overflow-auto p-4">
+                    <pre class="keyword-code bg-gray-900 text-green-400 p-4 rounded shadow-inner h-full overflow-auto">{{ generatedKeyword }}</pre>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script>
+const { createApp, ref, reactive, computed, watch, nextTick, onMounted } = Vue;
+
+createApp({
+    setup() {
+        const params = reactive({
+            length: 100,
+            width: 50,
+            meshSize: 10,
+            thickness: 2.0,
+            // Material: Steel (mm-ton-s unit system)
+            rho: 7.85e-9, 
+            E: 210000, 
+            nu: 0.3 
+        });
+
+        const userInput = ref('');
+        const chatHistory = ref([
+            { role: 'agent', text: '您好！我是 LS-DYNA 自动建模智能体。请通过左侧对话框输入指令或直接调整参数。支持的指令包括修改几何尺寸、网格大小和厚度。' }
+        ]);
+        const chatContainer = ref(null);
+
+        // 计算节点和单元数量
+        const nx = computed(() => Math.round(params.length / params.meshSize) + 1);
+        const ny = computed(() => Math.round(params.width / params.meshSize) + 1);
+        const nodeCount = computed(() => nx.value * ny.value);
+        const elementCount = computed(() => (nx.value - 1) * (ny.value - 1));
+
+        // 生成 LS-DYNA Keyword
+        const generatedKeyword = computed(() => {
+            let k = "*KEYWORD\n";
+            k += "*TITLE\nGenerated by LS-DYNA AI Agent Web App\n";
+            k += "*CONTROL_TERMINATION\n$#    dttim      endeng      endmas      dtmin    endneg      dtdump\n";
+            k += "       1.0\n";
+            
+            // Nodes
+            k += "*NODE\n";
+            let nid = 1;
+            let nodeMap = {};
+            for(let j=0; j<ny.value; j++) {
+                for(let i=0; i<nx.value; i++) {
+                    let x = i * params.meshSize;
+                    let y = j * params.meshSize;
+                    k += `${nid.toString().padStart(8)}${x.toFixed(5).padStart(16)}${y.toFixed(5).padStart(16)}${(0.0).toFixed(5).padStart(16)}\n`;
+                    nodeMap[`${i}_${j}`] = nid;
+                    nid++;
+                }
+            }
+            
+            // Elements
+            k += "*ELEMENT_SHELL\n";
+            let eid = 1;
+            let pid = 1;
+            for(let j=0; j<ny.value-1; j++) {
+                for(let i=0; i<nx.value-1; i++) {
+                    let n1 = nodeMap[`${i}_${j}`];
+                    let n2 = nodeMap[`${i+1}_${j}`];
+                    let n3 = nodeMap[`${i+1}_${j+1}`];
+                    let n4 = nodeMap[`${i}_${j+1}`];
+                    k += `${eid.toString().padStart(8)}${pid.toString().padStart(8)}${n1.toString().padStart(8)}${n2.toString().padStart(8)}${n3.toString().padStart(8)}${n4.toString().padStart(8)}\n`;
+                    eid++;
+                }
+            }
+            
+            // Part
+            k += "*PART\n";
+            k += "$#     pid     secid       mid\n";
+            k += `${(1).toString().padStart(10)}${(1).toString().padStart(10)}${(1).toString().padStart(10)}\n`;
+            
+            // Section
+            k += "*SECTION_SHELL\n";
+            k += "$#    secid      elform      shrf       nip    propt1    propt2\n";
+            k += `${(1).toString().padStart(10)}${(2).toString().padStart(10)}${(1.0).toFixed(4).padStart(10)}${(2).toString().padStart(10)}\n`;
+            k += "$#      t1        t2        t3        t4\n";
+            k += `${params.thickness.toFixed(4).padStart(10)}${params.thickness.toFixed(4).padStart(10)}${params.thickness.toFixed(4).padStart(10)}${params.thickness.toFixed(4).padStart(10)}\n`;
+            
+            // Material (MAT_ELASTIC)
+            k += "*MAT_ELASTIC\n";
+            k += "$#     mid        ro         e        pr\n";
+            k += `${(1).toString().padStart(10)}${params.rho.toExponential(4).padStart(10)}${params.E.toExponential(4).padStart(10)}${params.nu.toFixed(4).padStart(10)}\n`;
+            
+            k += "*END\n";
+            return k;
+        });
+
+        // 智能体指令解析
+        const processCommand = (text) => {
+            const lowerText = text.toLowerCase();
+            const numMatch = text.match(/\d+(\.\d+)?/);
+            
+            if (lowerText.includes('网格') || lowerText.includes('mesh')) {
+                if (numMatch) { params.meshSize = parseFloat(numMatch[0]); return `已将网格尺寸更新为 ${params.meshSize} mm。`; }
+            }
+            if (lowerText.includes('厚度') || lowerText.includes('thickness')) {
+                if (numMatch) { params.thickness = parseFloat(numMatch[0]); return `已将厚度更新为 ${params.thickness} mm。`; }
+            }
+            if (lowerText.includes('长') || lowerText.includes('length')) {
+                if (numMatch) { params.length = parseFloat(numMatch[0]); return `已将长度更新为 ${params.length} mm。`; }
+            }
+            if (lowerText.includes('宽') || lowerText.includes('width')) {
+                if (numMatch) { params.width = parseFloat(numMatch[0]); return `已将宽度更新为 ${params.width} mm。`; }
+            }
+            if (lowerText.includes('下载') || lowerText.includes('生成') || lowerText.includes('导出')) {
+                downloadKFile();
+                return `正在生成并下载 LS-DYNA .k 文件...`;
+            }
+            return `无法识别指令。您可以尝试输入：“设置网格为5”、“厚度2”、“长200”、“生成文件”。`;
+        };
+
+        const sendCommand = () => {
+            if (!userInput.value.trim()) return;
+            const text = userInput.value.trim();
+            chatHistory.value.push({ role: 'user', text });
+            const response = processCommand(text);
+            chatHistory.value.push({ role: 'agent', text: response });
+            userInput.value = '';
+            nextTick(() => {
+                if(chatContainer.value) chatContainer.value.scrollTop = chatContainer.value.scrollHeight;
+            });
+        };
+
+        const downloadKFile = () => {
+            const blob = new Blob([generatedKeyword.value], { type: 'text/plain' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `agent_model_${params.length}x${params.width}.k`;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            URL.revokeObjectURL(url);
+        };
+
+        // Canvas 2D 网格绘制
+        const drawMesh = () => {
+            const canvas = document.getElementById('meshCanvas');
+            if (!canvas) return;
+            const ctx = canvas.getContext('2d');
+            
+            const padding = 40;
+            const maxW = canvas.parentElement.clientWidth - padding * 2;
+            const maxH = canvas.parentElement.clientHeight - padding * 2;
+            
+            const scale = Math.min(maxW / params.length, maxH / params.width);
+            canvas.width = params.length * scale + padding * 2;
+            canvas.height = params.width * scale + padding * 2;
+
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            ctx.strokeStyle = '#38bdf8';
+            ctx.lineWidth = 1;
+
+            // Draw elements
+            for(let j=0; j<ny.value-1; j++) {
+                for(let i=0; i<nx.value-1; i++) {
+                    const x = i * params.meshSize * scale + padding;
+                    const y = (params.width - (j + 1) * params.meshSize) * scale + padding;
+                    const w = params.meshSize * scale;
+                    const h = params.meshSize * scale;
+                    ctx.strokeRect(x, y, w, h);
+                }
+            }
+
+            // Draw Nodes
+            ctx.fillStyle = '#f43f5e';
+            for(let j=0; j<ny.value; j++) {
+                for(let i=0; i<nx.value; i++) {
+                    const x = i * params.meshSize * scale + padding;
+                    const y = (params.width - j * params.meshSize) * scale + padding;
+                    ctx.beginPath();
+                    ctx.arc(x, y, 2, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+            }
+        };
+
+        watch(params, () => {
+            nextTick(drawMesh);
+        }, { deep: true });
+
+        onMounted(() => {
+            drawMesh();
+            window.addEventListener('resize', drawMesh);
+        });
+
+        return {
+            params, userInput, chatHistory, chatContainer,
+            nodeCount, elementCount, generatedKeyword,
+            sendCommand, downloadKFile
+        };
+    }
+}).mount('#app');
+</script>
+</body>
+</html>
